@@ -1099,3 +1099,565 @@ Same tool, three different frameworks, zero code duplication.
 
 ---
 
+## 4. Gateway Request/Response Flow
+
+### Overview
+
+The Gateway is a Cloudflare Worker that acts as a proxy between AI agents and origin services (MCP servers or OpenAPI endpoints). It handles:
+- Request routing and transformation
+- Authentication and rate limiting
+- Caching and response optimization
+- Usage tracking for billing
+- Schema validation
+
+This pipeline describes how requests flow through the gateway from client to origin and back.
+
+### Location
+
+- **Gateway Application**: `/apps/gateway/src/app.ts`
+- **HTTP Edge Request**: `/apps/gateway/src/lib/resolve-http-edge-request.ts`
+- **MCP Edge Request**: `/apps/gateway/src/lib/resolve-mcp-edge-request.ts`
+- **Origin Tool Call**: `/apps/gateway/src/lib/resolve-origin-tool-call.ts`
+
+### Pipeline Flow
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│                  GATEWAY REQUEST/RESPONSE FLOW                          │
+└─────────────────────────────────────────────────────────────────────────┘
+
+AI Agent / User
+    │
+    │  HTTP POST to https://gateway.agentic.so/{deploymentId}/{toolName}
+    │  Headers: { Authorization: "Bearer <token>" }
+    │  Body: { location: "San Francisco" }
+    │
+    ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│ STEP 1: Resolve Edge Request                                            │
+│                                                                          │
+│ • Parse URL (extract deploymentId, toolName)                           │
+│ • Detect mode: HTTP tool call vs MCP protocol                          │
+│ • Route to appropriate handler                                         │
+└─────────────────────────────────────────────────────────────────────────┘
+    │
+    │  Deployment ID: "abc123"
+    │  Tool Name: "getWeather"
+    │  Mode: HTTP
+    │
+    ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│ STEP 2: Resolve HTTP Request                                           │
+│                                                                          │
+│ • Fetch deployment from database                                       │
+│ • Find tool definition in deployment config                            │
+│ • Parse and validate request body against tool schema                  │
+│ • Extract consumer credentials from headers                            │
+│ • Authenticate consumer (if required)                                  │
+└─────────────────────────────────────────────────────────────────────────┘
+    │
+    │  Deployment: { originAdapter: "openapi", tools: [...] }
+    │  Tool: { name: "getWeather", schema: {...}, originOperation: "GET /weather" }
+    │  Args: { location: "San Francisco" }
+    │  Consumer: { id: "consumer123", team: {...} }
+    │
+    ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│ STEP 3: Execute Origin Tool Call                                       │
+│                                                                          │
+│ A. Pre-execution Checks:                                               │
+│    • Check rate limits (per consumer, per deployment)                  │
+│    • Check cache (if enabled for this tool)                            │
+│    • Validate args against tool schema (strict mode)                   │
+│                                                                          │
+│ B. Origin Request Construction:                                        │
+│    • Build origin-specific request format:                             │
+│      - OpenAPI: HTTP request with path/query/body params              │
+│      - MCP: JSON-RPC callTool request                                 │
+│    • Add origin authentication (if configured)                         │
+│    • Set timeouts and retry policies                                   │
+│                                                                          │
+│ C. Origin Execution:                                                    │
+│    • Send request to origin server                                     │
+│    • Handle errors and retries                                         │
+│    • Parse response                                                     │
+└─────────────────────────────────────────────────────────────────────────┘
+    │
+    │  Origin Response: { temperature: 72, conditions: "Sunny" }
+    │
+    ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│ STEP 4: Transform Response                                             │
+│                                                                          │
+│ • Convert origin response to standardized format                       │
+│ • Apply response transformations (if configured)                       │
+│ • Add metadata (execution time, cache status, etc.)                    │
+│ • Validate response against expected schema                            │
+└─────────────────────────────────────────────────────────────────────────┘
+    │
+    │  Transformed Response: {
+    │    data: { temperature: 72, conditions: "Sunny" },
+    │    metadata: { executionTime: 245, cached: false }
+    │  }
+    │
+    ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│ STEP 5: Post-Process & Return                                          │
+│                                                                          │
+│ • Track usage for billing (log to analytics)                           │
+│ • Update cache (if enabled)                                            │
+│ • Add response headers:                                                 │
+│   - X-RateLimit-Limit                                                  │
+│   - X-RateLimit-Remaining                                              │
+│   - Cache-Control                                                      │
+│   - X-Agentic-Trace-Id                                                 │
+│ • Return HTTP 200 with JSON body                                       │
+└─────────────────────────────────────────────────────────────────────────┘
+    │
+    │  HTTP 200 OK
+    │  Headers: {
+    │    "X-RateLimit-Limit": "1000",
+    │    "X-RateLimit-Remaining": "999",
+    │    "Cache-Control": "max-age=3600"
+    │  }
+    │  Body: { temperature: 72, conditions: "Sunny" }
+    │
+    ▼
+AI Agent / User
+```
+
+### Data Flow Details
+
+#### Step 1: Resolve Edge Request
+
+**Input**: HTTP Request
+```http
+POST /abc123/getWeather HTTP/1.1
+Host: gateway.agentic.so
+Authorization: Bearer sk_consumer_xyz789
+Content-Type: application/json
+
+{ "location": "San Francisco" }
+```
+
+**Processing**:
+```typescript
+// Parse URL
+const url = new URL(request.url)
+const pathParts = url.pathname.split('/').filter(Boolean)
+
+const deploymentIdentifier = pathParts[0]  // "abc123"
+const toolOrPath = pathParts.slice(1).join('/')  // "getWeather"
+
+// Detect mode
+const isMCP = toolOrPath === 'mcp' || request.headers.get('Content-Type')?.includes('application/json-rpc')
+
+// Route to handler
+if (isMCP) {
+  return await resolveMCPEdgeRequest(request, deploymentIdentifier)
+} else {
+  return await resolveHTTPEdgeRequest(request, deploymentIdentifier, toolOrPath)
+}
+```
+
+**Output**:
+```typescript
+{
+  deploymentIdentifier: "abc123",
+  toolName: "getWeather",
+  mode: "http"
+}
+```
+
+---
+
+#### Step 2: Resolve HTTP Request
+
+**Input**: Parsed request data
+**Processing**:
+
+```typescript
+// 1. Fetch deployment from database
+const deployment = await db.query.deployments.findFirst({
+  where: eq(deployments.identifier, deploymentIdentifier)
+})
+
+if (!deployment) {
+  throw new Error('Deployment not found')
+}
+
+// 2. Find tool in deployment config
+const tool = deployment.config.tools.find(t => t.name === toolName)
+
+if (!tool) {
+  throw new Error(`Tool '${toolName}' not found`)
+}
+
+// 3. Parse request body
+const requestBody = await request.json()
+
+// 4. Validate against tool schema
+const validatedArgs = await validateToolArgs(requestBody, tool.inputSchema)
+
+// 5. Authenticate consumer
+const authHeader = request.headers.get('Authorization')
+const consumerToken = authHeader?.replace('Bearer ', '')
+
+const consumer = await authenticateConsumer(consumerToken, deployment.id)
+
+if (!consumer && deployment.requiresAuth) {
+  throw new Error('Authentication required')
+}
+```
+
+**Output**:
+```typescript
+{
+  deployment: {
+    id: "dep_123",
+    identifier: "abc123",
+    originAdapter: "openapi",
+    originConfig: { baseUrl: "https://api.weather.com" },
+    tools: [...]
+  },
+  tool: {
+    name: "getWeather",
+    description: "Get current weather",
+    inputSchema: { type: "object", properties: {...} },
+    originOperation: "GET /weather"
+  },
+  args: { location: "San Francisco" },
+  consumer: {
+    id: "consumer_xyz",
+    team: { id: "team_abc" },
+    rateLimit: { limit: 1000, window: 60 }
+  }
+}
+```
+
+---
+
+#### Step 3: Execute Origin Tool Call
+
+**A. Pre-execution Checks**:
+
+```typescript
+// Rate limiting
+const rateLimitKey = `ratelimit:${consumer.id}:${deployment.id}`
+const currentCount = await env.KV.get(rateLimitKey)
+
+if (currentCount && parseInt(currentCount) >= consumer.rateLimit.limit) {
+  throw new Error('Rate limit exceeded')
+}
+
+// Cache check
+if (tool.cacheEnabled) {
+  const cacheKey = `cache:${tool.name}:${JSON.stringify(args)}`
+  const cached = await env.KV.get(cacheKey)
+
+  if (cached) {
+    return JSON.parse(cached)
+  }
+}
+
+// Schema validation (strict mode)
+const validationResult = await cfValidateJsonSchema(args, tool.inputSchema)
+
+if (!validationResult.valid) {
+  throw new Error(`Invalid arguments: ${validationResult.errors}`)
+}
+```
+
+**B. Origin Request Construction**:
+
+```typescript
+// For OpenAPI adapter
+if (deployment.originAdapter === 'openapi') {
+  // Parse operation (e.g., "GET /weather")
+  const [method, path] = tool.originOperation.split(' ')
+
+  // Build URL with path params
+  let url = deployment.originConfig.baseUrl + path
+  url = url.replace(':location', args.location)
+
+  // Add query params if GET
+  if (method === 'GET') {
+    const query = new URLSearchParams(args)
+    url += '?' + query.toString()
+  }
+
+  // Build request
+  const originRequest = {
+    method,
+    url,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(deployment.originConfig.auth && {
+        'Authorization': `Bearer ${deployment.originConfig.auth.token}`
+      })
+    },
+    ...(method !== 'GET' && { body: JSON.stringify(args) })
+  }
+}
+
+// For MCP adapter
+if (deployment.originAdapter === 'mcp') {
+  const originRequest = {
+    method: 'POST',
+    url: deployment.originConfig.endpoint + '/mcp',
+    headers: { 'Content-Type': 'application/json-rpc' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      method: 'tools/call',
+      params: {
+        name: tool.name,
+        arguments: args
+      },
+      id: crypto.randomUUID()
+    })
+  }
+}
+```
+
+**C. Origin Execution**:
+
+```typescript
+// Execute with retry logic
+let response
+let attempts = 0
+const maxAttempts = 3
+
+while (attempts < maxAttempts) {
+  try {
+    response = await fetch(originRequest.url, {
+      method: originRequest.method,
+      headers: originRequest.headers,
+      body: originRequest.body,
+      signal: AbortSignal.timeout(30000) // 30s timeout
+    })
+
+    if (response.ok) break
+
+    attempts++
+    if (attempts < maxAttempts) {
+      await new Promise(resolve => setTimeout(resolve, 1000 * attempts))
+    }
+  } catch (error) {
+    attempts++
+    if (attempts >= maxAttempts) throw error
+  }
+}
+
+// Parse response
+const originResult = await response.json()
+```
+
+**Output**:
+```typescript
+{
+  data: {
+    temperature: 72,
+    conditions: "Sunny",
+    humidity: 65,
+    windSpeed: 10
+  },
+  executionTime: 245,
+  cached: false
+}
+```
+
+---
+
+#### Step 4: Transform Response
+
+**Processing**:
+```typescript
+// Apply response transformation (if configured)
+let transformedData = originResult.data
+
+if (tool.responseTransform) {
+  transformedData = await applyTransformation(originResult.data, tool.responseTransform)
+}
+
+// Add metadata
+const response = {
+  data: transformedData,
+  metadata: {
+    executionTime: originResult.executionTime,
+    cached: originResult.cached,
+    deployment: deployment.identifier,
+    tool: tool.name,
+    timestamp: new Date().toISOString()
+  }
+}
+
+// Validate response schema (if configured)
+if (tool.outputSchema) {
+  const valid = await cfValidateJsonSchema(response.data, tool.outputSchema)
+  if (!valid.valid) {
+    throw new Error('Invalid response from origin')
+  }
+}
+```
+
+---
+
+#### Step 5: Post-Process & Return
+
+**Processing**:
+```typescript
+// Track usage for billing
+await trackUsage({
+  consumerId: consumer.id,
+  deploymentId: deployment.id,
+  toolName: tool.name,
+  timestamp: new Date(),
+  executionTime: response.metadata.executionTime,
+  cost: calculateCost(tool.pricing, args)
+})
+
+// Update cache
+if (tool.cacheEnabled && !response.metadata.cached) {
+  const cacheKey = `cache:${tool.name}:${JSON.stringify(args)}`
+  await env.KV.put(cacheKey, JSON.stringify(response.data), {
+    expirationTtl: tool.cacheTTL || 3600
+  })
+}
+
+// Increment rate limit counter
+await env.KV.put(
+  `ratelimit:${consumer.id}:${deployment.id}`,
+  (parseInt(currentCount || '0') + 1).toString(),
+  { expirationTtl: consumer.rateLimit.window }
+)
+
+// Build response headers
+const headers = {
+  'Content-Type': 'application/json',
+  'X-RateLimit-Limit': consumer.rateLimit.limit.toString(),
+  'X-RateLimit-Remaining': (consumer.rateLimit.limit - parseInt(currentCount || '0') - 1).toString(),
+  'X-RateLimit-Reset': new Date(Date.now() + consumer.rateLimit.window * 1000).toISOString(),
+  'Cache-Control': tool.cacheEnabled ? `max-age=${tool.cacheTTL}` : 'no-cache',
+  'X-Agentic-Trace-Id': crypto.randomUUID(),
+  'X-Agentic-Deployment': deployment.identifier
+}
+
+// Return HTTP response
+return new Response(JSON.stringify(response.data), {
+  status: 200,
+  headers
+})
+```
+
+**Final Response**:
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json
+X-RateLimit-Limit: 1000
+X-RateLimit-Remaining: 999
+X-RateLimit-Reset: 2025-11-15T10:30:00Z
+Cache-Control: max-age=3600
+X-Agentic-Trace-Id: 550e8400-e29b-41d4-a716-446655440000
+X-Agentic-Deployment: abc123
+
+{
+  "temperature": 72,
+  "conditions": "Sunny",
+  "humidity": 65,
+  "windSpeed": 10
+}
+```
+
+---
+
+### MCP Mode Differences
+
+When the gateway operates in MCP mode (URL path ends with `/mcp`), the flow differs:
+
+```
+Client
+  │
+  │  POST /abc123/mcp
+  │  Content-Type: application/json-rpc
+  │  Body: { jsonrpc: "2.0", method: "tools/call", params: {...} }
+  │
+  ▼
+Gateway
+  │
+  │  1. Parse JSON-RPC request
+  │  2. Extract tool name from params.name
+  │  3. Use Durable Object for persistent MCP connection
+  │  4. Forward to MCP server via stdio or SSE transport
+  │  5. Return JSON-RPC response
+  │
+  ▼
+Client receives JSON-RPC formatted response
+```
+
+**Key Differences**:
+- Uses JSON-RPC 2.0 protocol
+- Maintains persistent connection via Durable Objects
+- Supports MCP-specific features (progress notifications, cancellation)
+
+---
+
+### Key Features
+
+1. **Multi-Protocol Support**: Handles both HTTP tool calls and MCP protocol
+2. **Authentication**: Optional consumer authentication with token validation
+3. **Rate Limiting**: Per-consumer, per-deployment limits with sliding windows
+4. **Caching**: Intelligent caching with configurable TTL
+5. **Schema Validation**: Strict validation of inputs and outputs
+6. **Usage Tracking**: Detailed analytics for billing and monitoring
+7. **Error Handling**: Automatic retries and graceful degradation
+8. **Observability**: Trace IDs and detailed logging
+
+---
+
+### Error Handling
+
+The gateway handles various error scenarios:
+
+```typescript
+// 1. Deployment not found
+{
+  status: 404,
+  error: "Deployment not found"
+}
+
+// 2. Tool not found
+{
+  status: 404,
+  error: "Tool 'unknownTool' not found in deployment"
+}
+
+// 3. Authentication failure
+{
+  status: 401,
+  error: "Invalid or missing authentication token"
+}
+
+// 4. Rate limit exceeded
+{
+  status: 429,
+  error: "Rate limit exceeded",
+  retryAfter: 60
+}
+
+// 5. Invalid arguments
+{
+  status: 400,
+  error: "Invalid arguments",
+  details: ["location is required", "location must be a string"]
+}
+
+// 6. Origin server error
+{
+  status: 502,
+  error: "Origin server error",
+  originStatus: 500
+}
+```
+
+---
+
