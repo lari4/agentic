@@ -1661,3 +1661,490 @@ The gateway handles various error scenarios:
 
 ---
 
+## 5. MCP Integration Pattern
+
+### Overview
+
+The MCP (Model Context Protocol) Integration Pattern describes how the application discovers and uses tools from MCP servers. MCP is a protocol for exposing tools and resources to AI agents.
+
+### Key Components
+
+- **MCP Client**: Connects to MCP servers via stdio or SSE transport
+- **Tool Discovery**: Lists all available tools from MCP server
+- **Tool Wrapping**: Converts MCP tools to `AIFunction` format
+- **Execution**: Forwards tool calls to MCP server via JSON-RPC
+
+### Flow
+
+```
+Developer Code
+    │
+    │  const tools = await createMCPTools({ transport: 'stdio', command: 'npx' })
+    │
+    ▼
+MCP Client Initialization
+    │
+    │  1. Spawn MCP server process (stdio) or connect to endpoint (SSE)
+    │  2. Send initialize request
+    │  3. Receive server capabilities
+    │
+    ▼
+Tool Discovery
+    │
+    │  Send: { jsonrpc: "2.0", method: "tools/list" }
+    │  Receive: { result: { tools: [...] } }
+    │
+    ▼
+Tool Wrapping
+    │
+    │  For each MCP tool:
+    │    - Convert JSON Schema to Zod (if needed)
+    │    - Create AIFunction wrapper
+    │    - Set execute() to call MCP server's tools/call
+    │
+    ▼
+Tool Usage (when AI calls tool)
+    │
+    │  Send: {
+    │    jsonrpc: "2.0",
+    │    method: "tools/call",
+    │    params: { name: "toolName", arguments: {...} }
+    │  }
+    │  Receive: { result: { content: [...] } }
+    │
+    ▼
+Return result to AI
+```
+
+### Example
+
+```typescript
+import { createMCPTools } from '@agentic/mcp'
+import { generateText } from 'ai'
+
+// Connect to filesystem MCP server
+const tools = await createMCPTools({
+  transport: 'stdio',
+  command: 'npx',
+  args: ['-y', '@modelcontextprotocol/server-filesystem', '.']
+})
+
+// Use with any AI framework
+const result = await generateText({
+  model: anthropic('claude-3-5-sonnet-20241022'),
+  prompt: 'What files are in the current directory?',
+  tools: tools.toAISDKTools()
+})
+```
+
+---
+
+## 6. Tool Provider Pattern (AIFunctionsProvider)
+
+### Overview
+
+The Tool Provider Pattern uses decorators and metadata reflection to automatically discover and expose methods as AI tools. This provides a class-based approach to defining tools.
+
+### Flow
+
+```
+Class Definition
+    │
+    │  class MyService extends AIFunctionsProvider {
+    │    @aiFunction({ description: "..." })
+    │    async search(query: string) { ... }
+    │  }
+    │
+    ▼
+Metadata Collection (at runtime)
+    │
+    │  Symbol.metadata contains:
+    │    - Function name: "search"
+    │    - Description: "..."
+    │    - Input schema: inferred from parameters
+    │
+    ▼
+AIFunctionSet Creation
+    │
+    │  const service = new MyService()
+    │  const tools = service.asFunctions()
+    │    - Discovers all @aiFunction decorated methods
+    │    - Creates AIFunction for each
+    │    - Returns AIFunctionSet
+    │
+    ▼
+Use with AI Frameworks
+    │
+    │  tools.toAISDKTools()
+    │  tools.toOpenAITools()
+    │  etc.
+```
+
+### Example
+
+```typescript
+import { AIFunctionsProvider, aiFunction } from '@agentic/core'
+
+class SearchService extends AIFunctionsProvider {
+  @aiFunction({
+    name: 'search',
+    description: 'Search the web'
+  })
+  async search({ query }: { query: string }) {
+    const response = await fetch(`https://api.search.com?q=${query}`)
+    return await response.json()
+  }
+}
+
+const service = new SearchService()
+const tools = service.asFunctions()
+
+// Use with AI SDK
+const result = await generateText({
+  tools: tools.toAISDKTools(),
+  // ...
+})
+```
+
+---
+
+## 7. Agentic Tool Client Pattern (Remote Tool Loading)
+
+### Overview
+
+The Agentic Tool Client pattern allows loading tools from the Agentic platform by identifier, making it easy to use pre-configured tools without manual setup.
+
+### Flow
+
+```
+Developer Code
+    │
+    │  const tools = await AgenticToolClient.fromIdentifier('@agentic/weather')
+    │
+    ▼
+Parse Identifier
+    │
+    │  Project: "agentic"
+    │  Deployment: "weather" (latest)
+    │  Or version: "weather@v1.0.0"
+    │
+    ▼
+Fetch Project Metadata
+    │
+    │  GET https://api.agentic.so/v1/projects/agentic
+    │  Response: { id, name, deployments: [...] }
+    │
+    ▼
+Fetch Deployment Metadata
+    │
+    │  GET https://api.agentic.so/v1/deployments/{deploymentId}
+    │  Response: {
+    │    identifier: "abc123",
+    │    config: { tools: [...] }
+    │  }
+    │
+    ▼
+Create AIFunctions
+    │
+    │  For each tool in deployment.config.tools:
+    │    - Name: tool.name
+    │    - Description: tool.description
+    │    - Schema: tool.inputSchema
+    │    - Execute: POST to gateway URL
+    │
+    ▼
+Return AIFunctionSet
+    │
+    │  tools.toAISDKTools()
+    │  tools.toOpenAITools()
+    │  etc.
+```
+
+### Example
+
+```typescript
+import { AgenticToolClient } from '@agentic/tool-client'
+import { generateText } from 'ai'
+
+// Load tools from Agentic platform
+const tools = await AgenticToolClient.fromIdentifier('@agentic/weather', {
+  apiKey: 'sk_consumer_...' // Optional for private tools
+})
+
+// Tools execute via gateway
+const result = await generateText({
+  model: anthropic('claude-3-5-sonnet-20241022'),
+  prompt: 'What is the weather in London?',
+  tools: tools.toAISDKTools()
+})
+```
+
+**Tool Execution**: When the AI calls a tool, the execute function makes an HTTP POST to:
+```
+https://gateway.agentic.so/{deploymentId}/{toolName}
+```
+
+---
+
+## 8. Origin Adapter Patterns
+
+### 8.1 OpenAPI Origin Adapter
+
+**Purpose**: Expose OpenAPI/REST APIs as AI tools
+
+**Flow**:
+```
+Tool Call → Parse operation (e.g., "GET /weather") → Build HTTP request
+  → Add path/query/body params → Add auth headers → Fetch origin API
+  → Parse JSON response → Return to AI
+```
+
+**Configuration**:
+```typescript
+{
+  originAdapter: 'openapi',
+  originConfig: {
+    baseUrl: 'https://api.example.com',
+    spec: 'https://api.example.com/openapi.json', // Or inline spec
+    auth: {
+      type: 'bearer',
+      token: process.env.API_KEY
+    }
+  },
+  tools: [{
+    name: 'getWeather',
+    originOperation: 'GET /weather/{location}',
+    inputSchema: { type: 'object', properties: { location: { type: 'string' } } }
+  }]
+}
+```
+
+---
+
+### 8.2 MCP Origin Adapter
+
+**Purpose**: Expose MCP servers as AI tools via gateway
+
+**Flow**:
+```
+Tool Call → Create JSON-RPC request → Use Durable Object for persistent connection
+  → Forward to MCP server → Parse JSON-RPC response → Return to AI
+```
+
+**Configuration**:
+```typescript
+{
+  originAdapter: 'mcp',
+  originConfig: {
+    command: 'npx',
+    args: ['-y', '@modelcontextprotocol/server-filesystem', '/workspace'],
+    transport: 'stdio'
+  },
+  tools: [
+    // Auto-discovered from MCP server
+  ]
+}
+```
+
+**Durable Objects**: MCP adapter uses Cloudflare Durable Objects to maintain persistent connections to MCP servers, avoiding reconnection overhead.
+
+---
+
+## 9. Schema Transformation & Validation
+
+### Overview
+
+Schema transformation ensures compatibility between different schema formats (Zod, JSON Schema) across frameworks.
+
+### Key Functions
+
+```typescript
+// Detect schema type
+function isZodSchema(schema: any): boolean
+
+// Convert between formats
+function asZodOrJsonSchema(schema: any): ZodSchema | JSONSchema
+function asAgenticSchema(schema: any): AgenticSchema
+function createJsonSchema(schema: any): JSONSchema
+
+// Validate
+function cfValidateJsonSchema(data: any, schema: JSONSchema): ValidationResult
+```
+
+### Transformation Matrix
+
+```
+Input Schema         → AI SDK    → OpenAI   → LangChain → GenKit    → Mastra    → LlamaIndex
+─────────────────────────────────────────────────────────────────────────────────────────────
+Zod                 → Zod       → JSON     → Zod       → Zod       → Zod       → JSON
+JSON Schema         → Zod       → JSON     → Zod       → JSON      → Zod       → JSON
+```
+
+**Note**: Some frameworks require specific conversions:
+- LangChain: MUST be Zod, MUST return string from tools
+- LlamaIndex: MUST stringify tool results
+- Mastra: ALWAYS converts to Zod
+
+---
+
+## 10. Complete End-to-End Example
+
+### Scenario: Weather Query with Multiple Tool Calls
+
+This example shows a complete flow where the AI makes multiple tool calls to answer a complex query.
+
+```
+User Query: "What's the weather in San Francisco and should I bring an umbrella?"
+```
+
+### Pipeline Flow
+
+```
+┌────────────────────────────────────────────────────────────────────────┐
+│                    END-TO-END MULTI-TOOL PIPELINE                      │
+└────────────────────────────────────────────────────────────────────────┘
+
+Step 1: User Input
+  ↓
+  "What's the weather in San Francisco and should I bring an umbrella?"
+
+Step 2: Load Tools
+  ↓
+  const tools = await AgenticToolClient.fromIdentifier('@agentic/weather')
+  // Tools: [getWeather, getWeatherForecast, getWeatherAlerts]
+
+Step 3: First AI Call
+  ↓
+  Messages: [
+    { role: 'system', content: 'You are a helpful assistant...' },
+    { role: 'user', content: 'What\'s the weather...' }
+  ]
+  ↓
+  AI decides: Call getWeather({ location: "San Francisco" })
+
+Step 4: Execute Tool #1 (getWeather)
+  ↓
+  POST https://gateway.agentic.so/abc123/getWeather
+  Body: { "location": "San Francisco" }
+  ↓
+  Gateway → Origin API → Response: {
+    temp: 68,
+    conditions: "Partly Cloudy",
+    humidity: 72
+  }
+
+Step 5: Second AI Call (with tool result)
+  ↓
+  Messages: [
+    { role: 'system', content: '...' },
+    { role: 'user', content: '...' },
+    { role: 'assistant', tool_calls: [...] },
+    { role: 'tool', content: '{"temp":68,...}' }
+  ]
+  ↓
+  AI decides: Call getWeatherForecast({ location: "San Francisco", hours: 6 })
+
+Step 6: Execute Tool #2 (getWeatherForecast)
+  ↓
+  POST https://gateway.agentic.so/abc123/getWeatherForecast
+  Body: { "location": "San Francisco", "hours": 6 }
+  ↓
+  Gateway → Origin API → Response: {
+    forecast: [
+      { time: "2pm", temp: 70, conditions: "Cloudy", precipChance: 20 },
+      { time: "3pm", temp: 69, conditions: "Light Rain", precipChance: 60 },
+      ...
+    ]
+  }
+
+Step 7: Third AI Call (with both tool results)
+  ↓
+  Messages: [
+    { role: 'system', content: '...' },
+    { role: 'user', content: '...' },
+    { role: 'assistant', tool_calls: [getWeather] },
+    { role: 'tool', content: '{"temp":68,...}' },
+    { role: 'assistant', tool_calls: [getWeatherForecast] },
+    { role: 'tool', content: '{"forecast":[...]}' }
+  ]
+  ↓
+  AI generates final response (no more tools needed)
+
+Step 8: Final Response
+  ↓
+  "The current weather in San Francisco is 68°F and partly cloudy.
+   Looking at the forecast, there's a 60% chance of light rain around 3pm,
+   so yes, I'd recommend bringing an umbrella."
+```
+
+### Message History (Complete)
+
+```typescript
+[
+  {
+    role: 'system',
+    content: 'You are a helpful assistant. Be as concise as possible.'
+  },
+  {
+    role: 'user',
+    content: "What's the weather in San Francisco and should I bring an umbrella?"
+  },
+  {
+    role: 'assistant',
+    tool_calls: [{
+      id: 'call_1',
+      function: { name: 'getWeather', arguments: '{"location":"San Francisco"}' }
+    }]
+  },
+  {
+    role: 'tool',
+    tool_call_id: 'call_1',
+    content: '{"temp":68,"conditions":"Partly Cloudy","humidity":72}'
+  },
+  {
+    role: 'assistant',
+    tool_calls: [{
+      id: 'call_2',
+      function: { name: 'getWeatherForecast', arguments: '{"location":"San Francisco","hours":6}' }
+    }]
+  },
+  {
+    role: 'tool',
+    tool_call_id: 'call_2',
+    content: '{"forecast":[{"time":"2pm","temp":70,"conditions":"Cloudy","precipChance":20},{"time":"3pm","temp":69,"conditions":"Light Rain","precipChance":60}]}'
+  },
+  {
+    role: 'assistant',
+    content: "The current weather in San Francisco is 68°F and partly cloudy. Looking at the forecast, there's a 60% chance of light rain around 3pm, so yes, I'd recommend bringing an umbrella."
+  }
+]
+```
+
+---
+
+## Summary
+
+This document covered 10 distinct pipeline patterns in the Agentic application:
+
+1. **Basic Tool Calling** - Framework-managed automatic tool execution
+2. **Iterative Tool Calling** - Manual message loop with full control
+3. **Framework-Agnostic Wrapper** - Universal tool abstraction across frameworks
+4. **Gateway Flow** - Request routing, auth, rate limiting, caching
+5. **MCP Integration** - Connecting to and using MCP servers
+6. **Tool Provider** - Decorator-based tool definition
+7. **Remote Tool Loading** - Loading tools from Agentic platform
+8. **Origin Adapters** - OpenAPI and MCP origin patterns
+9. **Schema Transformation** - Converting between Zod and JSON Schema
+10. **End-to-End Example** - Complete multi-tool workflow
+
+### Key Architectural Principles
+
+1. **Separation of Concerns**: Tool definition, execution, and framework integration are separated
+2. **Framework Agnostic**: Same tools work across 6+ AI frameworks
+3. **Type Safety**: Full TypeScript support with Zod schemas
+4. **Scalability**: Gateway handles auth, rate limiting, caching at scale
+5. **Flexibility**: Supports both automatic and manual control patterns
+6. **Observability**: Comprehensive logging and tracing throughout
+
+---
+
