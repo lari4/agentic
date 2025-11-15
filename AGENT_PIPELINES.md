@@ -651,3 +651,451 @@ Msg.toolResult({ tool_call_id: string, content: string })
 
 ---
 
+## 3. Framework-Agnostic Tool Wrapper Pattern
+
+### Overview
+
+This is not a runtime pipeline but rather an architectural pattern that enables the same tool definitions to work across multiple AI frameworks. The pattern provides a unified abstraction layer (`AIFunction`) that can be converted to framework-specific formats.
+
+This allows developers to:
+- Define tools once
+- Use them with any supported AI framework (AI SDK, OpenAI, LangChain, GenKit, Mastra, LlamaIndex)
+- Switch frameworks without rewriting tool code
+
+### Core Abstraction
+
+All tools conform to the `AIFunction` interface defined in `/stdlib/core/src/types.ts`:
+
+```typescript
+interface AIFunction<InputSchema = any, Output = any> {
+  // Tool specification (name, description, parameters)
+  spec: AIFunctionSpec
+
+  // Execution logic
+  execute: (input: InputSchema) => Promise<Output>
+
+  // Parse and validate input
+  parseInput?: (input: unknown) => InputSchema
+
+  // Input schema (Zod or JSON Schema)
+  inputSchema?: ZodSchema | JSONSchema
+}
+```
+
+### Architecture Diagram
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│              FRAMEWORK-AGNOSTIC TOOL WRAPPER PATTERN                     │
+└─────────────────────────────────────────────────────────────────────────┘
+
+                          Tool Definition Layer
+┌──────────────────────────────────────────────────────────────────────────┐
+│                                                                          │
+│  Tool (e.g., Weather API)                                               │
+│  ┌────────────────────────────────────────────────────────────┐         │
+│  │  const weatherTool: AIFunction = {                         │         │
+│  │    spec: {                                                 │         │
+│  │      name: "getWeather",                                   │         │
+│  │      description: "Get current weather",                   │         │
+│  │      parameters: z.object({ location: z.string() })        │         │
+│  │    },                                                       │         │
+│  │    execute: async (input) => { /* API call */ }           │         │
+│  │  }                                                         │         │
+│  └────────────────────────────────────────────────────────────┘         │
+│                                                                          │
+└──────────────────────────────────────────────────────────────────────────┘
+                                    │
+                                    │  Universal AIFunction
+                                    │
+                    ┌───────────────┼───────────────┐
+                    │               │               │
+                    ▼               ▼               ▼
+         ┌──────────────────┐ ┌──────────────────┐ ┌──────────────────┐
+         │   AI SDK Adapter │ │ OpenAI Adapter   │ │LangChain Adapter│
+         │                  │ │                  │ │                  │
+         │  toAISDKTools()  │ │ toOpenAITools()  │ │toLangChainTools()│
+         └──────────────────┘ └──────────────────┘ └──────────────────┘
+                    │               │               │
+                    │ Transform     │ Transform     │ Transform
+                    │ Schema        │ Schema        │ Schema
+                    │               │               │
+                    ▼               ▼               ▼
+         ┌──────────────────┐ ┌──────────────────┐ ┌──────────────────┐
+         │   AI SDK Tool    │ │  OpenAI Tool     │ │ LangChain Tool   │
+         │   Definition     │ │  Definition      │ │  Definition      │
+         └──────────────────┘ └──────────────────┘ └──────────────────┘
+                    │               │               │
+                    │               │               │
+                    ▼               ▼               ▼
+         ┌──────────────────┐ ┌──────────────────┐ ┌──────────────────┐
+         │ generateText()   │ │ chat.completions │ │ AgentExecutor    │
+         │   (AI SDK)       │ │   (OpenAI)       │ │  (LangChain)     │
+         └──────────────────┘ └──────────────────┘ └──────────────────┘
+```
+
+### Framework-Specific Transformations
+
+#### 3.1 AI SDK Transformation
+
+**Location**: `/stdlib/ai-sdk/src/ai-sdk.ts`
+
+**Transformation**: Zod → Zod (pass-through), JSON Schema → `jsonSchema()`
+
+```typescript
+import { tool } from 'ai'
+
+function toAISDKTool(aiFunction: AIFunction) {
+  return tool({
+    description: aiFunction.spec.description,
+    parameters: aiFunction.inputSchema, // Zod schema passed directly
+    execute: async (args) => {
+      const result = await aiFunction.execute(args)
+      return result
+    }
+  })
+}
+```
+
+**Schema Handling**:
+- Accepts Zod schemas directly
+- Converts JSON Schema using `jsonSchema()` helper
+- No additional transformation needed for Zod
+
+**Usage Example**:
+```typescript
+import { generateText } from 'ai'
+
+const tools = await AgenticToolClient.fromIdentifier('@agentic/weather')
+
+const result = await generateText({
+  tools: tools.toAISDKTools(), // Converts to AI SDK format
+  // ... other params
+})
+```
+
+---
+
+#### 3.2 OpenAI Transformation
+
+**Location**: `/examples/ts-sdks/openai/bin/weather.ts`
+
+**Transformation**: Any schema → OpenAI function definition format
+
+```typescript
+function toOpenAITool(aiFunction: AIFunction) {
+  return {
+    type: 'function',
+    function: {
+      name: aiFunction.spec.name,
+      description: aiFunction.spec.description,
+      parameters: zodToJsonSchema(aiFunction.inputSchema) // Convert to JSON Schema
+    }
+  }
+}
+```
+
+**Schema Handling**:
+- Converts Zod to JSON Schema using `zodToJsonSchema()`
+- OpenAI requires JSON Schema format for parameters
+- Must include `type: 'function'` wrapper
+
+**Usage Example**:
+```typescript
+import OpenAI from 'openai'
+
+const tools = await AgenticToolClient.fromIdentifier('@agentic/weather')
+
+const response = await client.chat.completions.create({
+  tools: tools.toOpenAITools(), // Converts to OpenAI format
+  // ... other params
+})
+```
+
+---
+
+#### 3.3 LangChain Transformation
+
+**Location**: `/stdlib/langchain/src/langchain.ts`
+
+**Transformation**: Any → Zod object, requires string output via `stringifyForModel()`
+
+```typescript
+import { DynamicStructuredTool } from '@langchain/core/tools'
+
+function toLangChainTool(aiFunction: AIFunction) {
+  return new DynamicStructuredTool({
+    name: aiFunction.spec.name,
+    description: aiFunction.spec.description,
+    schema: ensureZodObject(aiFunction.inputSchema), // Must be Zod object
+    func: async (args) => {
+      const result = await aiFunction.execute(args)
+      return stringifyForModel(result) // Must return string
+    }
+  })
+}
+```
+
+**Schema Handling**:
+- **Requires** Zod schema (no JSON Schema support)
+- Schema must be Zod object type
+- **Critical**: Tool function must return a string (LangChain requirement)
+- Uses `stringifyForModel()` to convert results to string
+
+**Usage Example**:
+```typescript
+import { ChatOpenAI } from '@langchain/openai'
+import { AgentExecutor, createToolCallingAgent } from 'langchain/agents'
+
+const tools = await AgenticToolClient.fromIdentifier('@agentic/weather')
+
+const agent = await createToolCallingAgent({
+  llm: new ChatOpenAI(),
+  tools: tools.toLangChainTools(), // Converts to LangChain format
+  prompt: promptTemplate
+})
+```
+
+---
+
+#### 3.4 GenKit Transformation
+
+**Location**: `/stdlib/genkit/src/genkit.ts`
+
+**Transformation**: Different keys for Zod (`inputSchema`) vs JSON (`inputJsonSchema`)
+
+```typescript
+import { defineTool } from '@genkit-ai/ai'
+
+function toGenKitTool(aiFunction: AIFunction) {
+  const toolConfig = {
+    name: aiFunction.spec.name,
+    description: aiFunction.spec.description,
+    // Use different key based on schema type
+    ...(isZodSchema(aiFunction.inputSchema)
+      ? { inputSchema: aiFunction.inputSchema }
+      : { inputJsonSchema: aiFunction.inputSchema }
+    )
+  }
+
+  return defineTool(toolConfig, async (input) => {
+    return await aiFunction.execute(input)
+  })
+}
+```
+
+**Schema Handling**:
+- Supports both Zod and JSON Schema
+- Uses `inputSchema` key for Zod
+- Uses `inputJsonSchema` key for JSON Schema
+- Detects schema type automatically
+
+**Usage Example**:
+```typescript
+import { generate } from '@genkit-ai/ai'
+
+const tools = await AgenticToolClient.fromIdentifier('@agentic/weather')
+
+const result = await generate({
+  tools: tools.toGenKitTools(), // Converts to GenKit format
+  // ... other params
+})
+```
+
+---
+
+#### 3.5 Mastra Transformation
+
+**Location**: `/stdlib/mastra/src/mastra.ts`
+
+**Transformation**: Everything converted to Zod via `convertSchemaToZod()`
+
+```typescript
+import { createTool } from '@mastra/core'
+
+function toMastraTool(aiFunction: AIFunction) {
+  return createTool({
+    id: aiFunction.spec.name,
+    description: aiFunction.spec.description,
+    inputSchema: convertSchemaToZod(aiFunction.inputSchema), // Always Zod
+    execute: async (args) => {
+      return await aiFunction.execute(args.context.input)
+    }
+  })
+}
+```
+
+**Schema Handling**:
+- **Always converts to Zod**
+- Uses `convertSchemaToZod()` helper
+- JSON Schema is converted to Zod before use
+- Execution receives `{ context: { input: ... } }` structure
+
+**Usage Example**:
+```typescript
+import { Agent } from '@mastra/core'
+
+const tools = await AgenticToolClient.fromIdentifier('@agentic/weather')
+
+const agent = new Agent({
+  tools: tools.toMastraTools(), // Converts to Mastra format
+  // ... other params
+})
+```
+
+---
+
+#### 3.6 LlamaIndex Transformation
+
+**Location**: `/stdlib/llamaindex/src/llamaindex.ts`
+
+**Transformation**: Uses `FunctionTool.from()` wrapper
+
+```typescript
+import { FunctionTool } from 'llamaindex'
+
+function toLlamaIndexTool(aiFunction: AIFunction) {
+  return FunctionTool.from(
+    async (args: any) => {
+      const result = await aiFunction.execute(args)
+      return JSON.stringify(result) // LlamaIndex expects string
+    },
+    {
+      name: aiFunction.spec.name,
+      description: aiFunction.spec.description,
+      parameters: zodToJsonSchema(aiFunction.inputSchema) // JSON Schema
+    }
+  )
+}
+```
+
+**Schema Handling**:
+- Converts Zod to JSON Schema
+- Uses `FunctionTool.from()` factory
+- Result must be stringified (similar to LangChain)
+
+**Usage Example**:
+```typescript
+import { ReActAgent } from 'llamaindex'
+
+const tools = await AgenticToolClient.fromIdentifier('@agentic/weather')
+
+const agent = new ReActAgent({
+  tools: tools.toLlamaIndexTools(), // Converts to LlamaIndex format
+  // ... other params
+})
+```
+
+---
+
+### AIFunctionSet - Tool Collection Management
+
+**Location**: `/stdlib/core/src/ai-function-set.ts`
+
+A collection class that normalizes tool management across frameworks:
+
+```typescript
+class AIFunctionSet {
+  private functions: AIFunction[]
+
+  // Add tools
+  add(...fns: AIFunction[]) { /* ... */ }
+
+  // Filter tools
+  pick(...names: string[]) { /* ... */ }
+  omit(...names: string[]) { /* ... */ }
+
+  // Convert to framework-specific formats
+  toAISDKTools(): Record<string, Tool>
+  toOpenAITools(): OpenAI.ChatCompletionTool[]
+  toLangChainTools(): DynamicStructuredTool[]
+  toGenKitTools(): any[]
+  toMastraTools(): any[]
+  toLlamaIndexTools(): FunctionTool[]
+}
+```
+
+**Usage**:
+```typescript
+const tools = new AIFunctionSet()
+  .add(weatherTool, searchTool, calculatorTool)
+  .pick('weatherTool', 'searchTool') // Only use specific tools
+  .omit('calculatorTool') // Exclude specific tools
+
+// Use with any framework
+const aiSdkTools = tools.toAISDKTools()
+const openaiTools = tools.toOpenAITools()
+const langchainTools = tools.toLangChainTools()
+```
+
+---
+
+### Schema Transformation Summary
+
+| Framework | Input Schema | Output Format | Special Requirements |
+|-----------|-------------|---------------|---------------------|
+| **AI SDK** | Zod or JSON Schema | Zod (preferred) | None |
+| **OpenAI** | Any | JSON Schema | Must convert Zod to JSON |
+| **LangChain** | **Only Zod** | Zod Object | **Must return string** |
+| **GenKit** | Zod or JSON Schema | Uses different keys | Auto-detects type |
+| **Mastra** | Any | **Always Zod** | Converts JSON to Zod |
+| **LlamaIndex** | Any | JSON Schema | **Must stringify result** |
+
+---
+
+### Key Benefits
+
+1. **Write Once, Use Everywhere**: Define tools once, use across all frameworks
+2. **Type Safety**: Full TypeScript support with Zod schemas
+3. **Validation**: Automatic input validation via Zod
+4. **Flexibility**: Switch frameworks without rewriting tools
+5. **Consistency**: Same tool behavior across all frameworks
+6. **Maintainability**: Update tool logic in one place
+
+---
+
+### Example: Cross-Framework Tool
+
+```typescript
+// 1. Define tool once
+const weatherTool: AIFunction = {
+  spec: {
+    name: 'getWeather',
+    description: 'Get current weather for a location',
+    parameters: z.object({
+      location: z.string().describe('City name')
+    })
+  },
+  execute: async ({ location }) => {
+    const response = await fetch(`https://api.weather.com/${location}`)
+    return await response.json()
+  }
+}
+
+// 2. Use with AI SDK
+import { generateText } from 'ai'
+const aiSdkResult = await generateText({
+  tools: { weather: weatherTool },
+  // ...
+})
+
+// 3. Use with OpenAI
+import OpenAI from 'openai'
+const openaiResult = await client.chat.completions.create({
+  tools: [toOpenAITool(weatherTool)],
+  // ...
+})
+
+// 4. Use with LangChain
+import { DynamicStructuredTool } from '@langchain/core/tools'
+const langchainTool = toLangChainTool(weatherTool)
+const agent = await createToolCallingAgent({
+  tools: [langchainTool],
+  // ...
+})
+```
+
+Same tool, three different frameworks, zero code duplication.
+
+---
+
