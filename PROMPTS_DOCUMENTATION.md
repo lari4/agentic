@@ -187,3 +187,214 @@ Get my github user information
 
 ---
 
+## 4. Infrastructure & Schema
+
+This section documents the underlying infrastructure for prompt handling, including type definitions, message schemas, and framework integrations.
+
+### 4.1 Tool Configuration Schema
+
+**Purpose**: Defines the TypeScript schema for how tool examples can include custom system and user prompts.
+
+**Location**: `/packages/types/src/tools.ts:117-131`
+
+**Schema Fields**:
+```typescript
+{
+  prompt: string           // Required: user input prompt for agents
+  systemPrompt?: string    // Optional: system instruction
+                          // Defaults to: "You are a helpful assistant. Be as concise as possible."
+}
+```
+
+**Usage**: This schema is used throughout the application to validate and type-check tool configuration objects. Ensures consistency in how prompts are defined across all tools.
+
+**Default Behavior**: When `systemPrompt` is not provided, the default system prompt is automatically applied.
+
+---
+
+### 4.2 Core Message Types
+
+**Purpose**: Defines the message role types and helper functions for creating properly formatted prompts.
+
+**Location**: `/stdlib/core/src/message.ts`
+
+**Supported Message Roles**:
+
+```typescript
+type MessageRole =
+  | 'system'      // System instructions (e.g., the system prompt)
+  | 'developer'   // Claude developer-specific instructions
+  | 'user'        // User input/queries
+  | 'assistant'   // Model responses
+  | 'function'    // Function call results (legacy)
+  | 'tool'        // Tool call results
+```
+
+**Helper Functions**:
+
+The following helper functions create properly formatted message objects:
+
+```typescript
+// Create system message
+Msg.system(content: string, opts?: MessageOptions): Message
+
+// Create user message
+Msg.user(content: string, opts?: MessageOptions): Message
+
+// Create assistant message
+Msg.assistant(content: string, opts?: MessageOptions): Message
+
+// Create Claude developer message
+Msg.developer(content: string, opts?: MessageOptions): Message
+```
+
+**Usage**: These helpers ensure consistent message formatting across all AI framework integrations. Each framework adapter translates these universal message objects into framework-specific formats.
+
+---
+
+### 4.3 AI Framework Integration Points
+
+**Purpose**: Documents how prompts are handled across different AI frameworks supported by Agentic.
+
+The application provides framework-agnostic prompt handling that adapts to each framework's specific requirements.
+
+#### 4.3.1 Vercel AI SDK
+
+**Location**: `/stdlib/ai-sdk/src/ai-sdk.ts`
+
+**Prompt Parameters**:
+- `system`: System prompt (string)
+- `prompt`: User prompt (string)
+
+**Example**:
+```typescript
+await generateText({
+  system: "You are a helpful assistant. Be as concise as possible.",
+  prompt: "What is the weather in San Francisco?",
+  // ...other parameters
+})
+```
+
+---
+
+#### 4.3.2 OpenAI SDK
+
+**Location**: `/examples/ts-sdks/openai/bin/weather.ts`
+
+**Prompt Format**: Messages array with role-based objects
+
+**Example**:
+```typescript
+await client.chat.completions.create({
+  messages: [
+    { role: 'system', content: 'You are a helpful assistant. Be as concise as possible.' },
+    { role: 'user', content: 'What is the weather in San Francisco?' }
+  ],
+  // ...other parameters
+})
+```
+
+---
+
+#### 4.3.3 LangChain
+
+**Location**: `/stdlib/langchain/src/langchain.ts`
+
+**Prompt Format**: `ChatPromptTemplate.fromMessages()` with tuple arrays
+
+**Example**:
+```typescript
+const prompt = ChatPromptTemplate.fromMessages([
+  ['system', 'You are a helpful assistant. Be as concise as possible.'],
+  ['user', '{input}']
+])
+```
+
+---
+
+#### 4.3.4 LlamaIndex
+
+**Location**: `/stdlib/llamaindex/src/llamaindex.ts`
+
+**Prompt Parameter**: `systemPrompt` (string)
+
+**Example**:
+```typescript
+const agent = new ReActAgent({
+  systemPrompt: "You are a helpful assistant. Be as concise as possible.",
+  // ...other parameters
+})
+```
+
+---
+
+#### 4.3.5 Mastra
+
+**Location**: `/stdlib/mastra/src/mastra.ts`
+
+**Prompt Parameter**: `instructions` (string)
+
+**Example**:
+```typescript
+const agent = new Agent({
+  instructions: "You are a helpful assistant. Be as concise as possible.",
+  // ...other parameters
+})
+```
+
+---
+
+#### 4.3.6 Firebase GenKit
+
+**Location**: `/stdlib/genkit/src/genkit.ts`
+
+**Prompt Parameter**: `system` (string)
+
+**Example**:
+```typescript
+await generate({
+  system: "You are a helpful assistant. Be as concise as possible.",
+  prompt: "What is the weather in San Francisco?",
+  // ...other parameters
+})
+```
+
+---
+
+## 5. Key Findings & Best Practices
+
+### 5.1 Consistency
+
+- **Unified Default Prompt**: All examples share the same base system prompt ("You are a helpful assistant. Be as concise as possible.") for consistency across implementations.
+- **Temperature Setting**: All examples use `temperature: 0` for reproducibility and deterministic outputs.
+
+### 5.2 Customization
+
+- **Optional Overrides**: Tools can override the default system prompt via `agentic.config.ts` files.
+- **Contextual Extensions**: Specialized use cases (like news analysis) extend the base prompt with additional requirements (markdown formatting, source citations).
+
+### 5.3 Framework Agnostic Design
+
+- **Universal Abstraction**: The application provides framework-agnostic message objects that are translated to each framework's specific format.
+- **No Vendor Lock-in**: Prompts are defined once and work across 6+ different AI frameworks without modification.
+
+### 5.4 Scalability
+
+- **Centralized Configuration**: Prompts are centralized in config files and developer-facing utilities, making them easy to discover and modify.
+- **Type Safety**: TypeScript schemas ensure prompts are properly validated at compile time.
+- **Documentation Integration**: Featured examples are automatically pulled from config files into documentation.
+
+---
+
+## 6. Summary
+
+This application contains:
+
+- **2 System Prompts**: Default and specialized (news analysis)
+- **4 User Query Examples**: Weather, news search, filesystem, code visualization
+- **2 Tool Configuration Examples**: Context7 and GitHub
+- **6 Framework Integrations**: Each with framework-specific prompt handling
+- **Comprehensive Type System**: Ensuring type-safe prompt definitions
+
+All prompts are well-documented, easily discoverable, and designed for maintainability across multiple AI frameworks.
+
