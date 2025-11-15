@@ -54,3 +54,86 @@ You are a helpful assistant. Be as concise as possible. Respond in markdown. Alw
 
 ---
 
+## 2. User Query Examples
+
+These are example user prompts used to demonstrate tool functionality and agent capabilities across different SDK implementations.
+
+### 2.1 Weather Information Query
+
+**Purpose**: Standard example query demonstrating weather tool usage across all SDK implementations.
+
+**Usage**: Primary testing and demonstration prompt for tool calling capabilities. Shows how agents can invoke external APIs to retrieve real-time data.
+
+**Tool Invoked**: Weather API tool (retrieves current weather for specified location)
+
+**Locations**:
+- `/examples/ts-sdks/ai-sdk/bin/weather.ts:17`
+- `/examples/ts-sdks/ai-sdk/bin/weather-experimental-active-tools.ts:21`
+- `/examples/ts-sdks/openai/bin/weather.ts:15`
+- `/examples/ts-sdks/openai/bin/weather-responses.ts:16`
+- `/examples/ts-sdks/langchain/bin/weather.ts:31`
+- `/examples/ts-sdks/llamaindex/bin/weather.ts:19`
+- `/examples/ts-sdks/genkit/bin/weather.ts:19`
+- `/legacy/examples/xsai/bin/weather.ts:23`
+- `/legacy/examples/dexter/bin/weather.ts:19`
+
+**Prompt**:
+```
+What is the weather in San Francisco?
+```
+
+---
+
+### 2.2 News Search Query
+
+**Purpose**: Generic search tool example for documentation and testing.
+
+**Usage**: Default example in developer configuration showing how search tools can be used to retrieve current information.
+
+**Tool Invoked**: Generic search tool
+
+**Location**: `/apps/web/src/lib/developer-config.ts:144`
+
+**Prompt**:
+```
+What is the latest news about AI?
+```
+
+---
+
+### 2.3 Filesystem Browsing Query
+
+**Purpose**: Demonstrates MCP (Model Context Protocol) filesystem tool usage.
+
+**Usage**: Example showing how agents can interact with local filesystem through MCP servers to list directory contents.
+
+**Tool Invoked**: MCP filesystem tool (list_directory)
+
+**Location**: `/examples/ts-sdks/ai-sdk/bin/mcp-filesystem.ts:32`
+
+**Prompt**:
+```
+What files are in the current directory?
+```
+
+---
+
+### 2.4 Code Visualization Query
+
+**Purpose**: Demonstrates E2B code interpreter capabilities for data visualization and statistical analysis.
+
+**Usage**: Shows how agents can generate and execute code to create visualizations and perform calculations.
+
+**Tool Invoked**: E2B code interpreter (executes Python/JavaScript code in sandboxed environment)
+
+**Expected Output**: Data visualization chart and median value calculation
+
+**Location**: `/legacy/examples/dexter/bin/code-interpreter.ts:16-17`
+
+**Prompt**:
+```
+Visualize a distribution of height of men based on the latest data you know. Also print the median value.
+```
+
+---
+
