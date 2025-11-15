@@ -137,3 +137,53 @@ Visualize a distribution of height of men based on the latest data you know. Als
 
 ---
 
+## 3. Tool Configuration Examples
+
+These are example prompts embedded in tool configurations (`agentic.config.ts` files) that demonstrate specific tool usage patterns. These prompts serve as featured examples in documentation.
+
+### 3.1 Context7 Documentation Query
+
+**Purpose**: Demonstrates using Context7 MCP server for accessing up-to-date library documentation and generating code examples.
+
+**Usage**: Featured example showing how agents can retrieve current documentation for libraries and frameworks to generate accurate, up-to-date code.
+
+**Tool**: Context7 (provides current documentation for specified libraries)
+
+**Tool Arguments**: `{ libraryName: 'Next.js' }`
+
+**Featured**: Yes (appears in tool documentation)
+
+**Location**: `/examples/mcp-servers/context7/agentic.config.ts:26-27`
+
+**Prompt**:
+```
+Create a Next.js middleware that checks for a valid JWT in cookies and redirects unauthenticated users to /login. use context7
+```
+
+**Notes**: This example specifically requests Context7 usage to ensure the middleware code follows current Next.js best practices and API patterns.
+
+---
+
+### 3.2 GitHub User Information Query
+
+**Purpose**: Simple GitHub API example demonstrating user profile retrieval.
+
+**Usage**: Featured example showing basic GitHub tool usage for accessing user account information.
+
+**Tool**: GitHub MCP server (provides access to GitHub API)
+
+**Tool Arguments**: `{ reason: 'github hack night!' }`
+
+**Featured**: Yes (appears in tool documentation)
+
+**Location**: `/examples/mcp-servers/github/agentic.config.ts:32`
+
+**Prompt**:
+```
+Get my github user information
+```
+
+**Notes**: The `reason` argument is used to provide context for why the GitHub API is being accessed.
+
+---
+
