@@ -255,3 +255,399 @@ console.log(result.text)
 
 ---
 
+## 2. Iterative Tool Calling Pipeline (Multi-Turn)
+
+### Overview
+
+A manual message loop pattern where the developer has explicit control over each iteration of tool calling. Unlike the automatic pattern, this requires the developer to:
+1. Call the AI model
+2. Check if tools were requested
+3. Execute tools manually
+4. Append results to message history
+5. Call the AI model again with updated messages
+6. Repeat until the model returns a text response
+
+This pattern provides maximum control and transparency over the agent's behavior.
+
+### Frameworks
+
+- OpenAI SDK (explicit manual control)
+- Any framework when using the Responses API pattern
+
+### Example Files
+
+- `/examples/ts-sdks/openai/bin/weather.ts`
+- `/examples/ts-sdks/openai/bin/weather-responses.ts`
+
+### Pipeline Flow
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│              ITERATIVE TOOL CALLING PIPELINE (Multi-Turn)               │
+└─────────────────────────────────────────────────────────────────────────┘
+
+User Input
+    │
+    │  "What is the weather in San Francisco?"
+    │
+    ▼
+┌─────────────────────────────────────────────────┐
+│ 1. Initialize Message History                   │
+│                                                  │
+│ messages = [                                    │
+│   { role: 'system', content: systemPrompt },   │
+│   { role: 'user', content: userPrompt }        │
+│ ]                                               │
+└─────────────────────────────────────────────────┘
+    │
+    │  Initial messages array
+    │
+    ▼
+┌─────────────────────────────────────────────────┐
+│ 2. First AI Model Call                          │
+│                                                  │
+│ response = await client.chat.completions.create({│
+│   model: "gpt-4o-mini",                         │
+│   messages: messages,                           │
+│   tools: toolDefinitions,                       │
+│   temperature: 0                                │
+│ })                                              │
+└─────────────────────────────────────────────────┘
+    │
+    │  Model response with tool_calls
+    │
+    ▼
+┌─────────────────────────────────────────────────┐
+│ 3. Check Response Type                          │
+│                                                  │
+│ if (response.choices[0].finish_reason ===      │
+│     'tool_calls') {                            │
+│   // Continue to tool execution               │
+│ } else {                                       │
+│   // Return final text response               │
+│ }                                              │
+└─────────────────────────────────────────────────┘
+    │
+    │  Has tool_calls → Continue
+    │
+    ▼
+┌─────────────────────────────────────────────────┐
+│ 4. Append Assistant Message with Tool Calls    │
+│                                                  │
+│ messages.push({                                 │
+│   role: 'assistant',                           │
+│   content: null,                               │
+│   tool_calls: response.tool_calls              │
+│ })                                              │
+└─────────────────────────────────────────────────┘
+    │
+    │  Messages: [system, user, assistant(tool_calls)]
+    │
+    ▼
+┌─────────────────────────────────────────────────┐
+│ 5. Execute Each Tool Call Manually             │
+│                                                  │
+│ for (const toolCall of response.tool_calls) {  │
+│   const args = JSON.parse(toolCall.arguments)  │
+│   const result = await executeToolFunction(    │
+│     toolCall.function.name,                    │
+│     args                                       │
+│   )                                            │
+│                                                 │
+│   messages.push({                              │
+│     role: 'tool',                              │
+│     tool_call_id: toolCall.id,                │
+│     content: JSON.stringify(result)           │
+│   })                                           │
+│ }                                              │
+└─────────────────────────────────────────────────┘
+    │
+    │  Messages: [system, user, assistant(tool_calls), tool(result)]
+    │
+    ▼
+┌─────────────────────────────────────────────────┐
+│ 6. Second AI Model Call (with tool results)    │
+│                                                  │
+│ response = await client.chat.completions.create({│
+│   model: "gpt-4o-mini",                         │
+│   messages: messages, // Now includes tool results│
+│   tools: toolDefinitions,                       │
+│   temperature: 0                                │
+│ })                                              │
+└─────────────────────────────────────────────────┘
+    │
+    │  Model processes tool results
+    │
+    ▼
+┌─────────────────────────────────────────────────┐
+│ 7. Check if More Tools Needed                  │
+│                                                  │
+│ Loop back to step 3 if more tool_calls         │
+│ Otherwise, extract final text response         │
+└─────────────────────────────────────────────────┘
+    │
+    │  No more tool_calls → Extract text
+    │
+    ▼
+Final Output
+    │
+    │  "The weather in San Francisco is 72°F and sunny."
+    │
+    ▼
+```
+
+### Data Flow
+
+#### Step 1: Initialize Messages
+**Input**: System prompt, user prompt
+**Output**: Initial messages array
+```typescript
+const messages: Message[] = [
+  {
+    role: 'system',
+    content: 'You are a helpful assistant. Be as concise as possible.'
+  },
+  {
+    role: 'user',
+    content: 'What is the weather in San Francisco?'
+  }
+]
+```
+
+#### Step 2: First AI Call
+**Input**: Messages array + tool definitions
+**Output**: AI response (potentially with tool_calls)
+```typescript
+const response = {
+  id: 'chatcmpl-123',
+  choices: [{
+    index: 0,
+    message: {
+      role: 'assistant',
+      content: null,
+      tool_calls: [{
+        id: 'call_abc123',
+        type: 'function',
+        function: {
+          name: 'getWeather',
+          arguments: '{"location":"San Francisco"}'
+        }
+      }]
+    },
+    finish_reason: 'tool_calls'
+  }]
+}
+```
+
+#### Step 3: Response Type Check
+**Logic**: Determine next action based on `finish_reason`
+```typescript
+if (response.choices[0].finish_reason === 'tool_calls') {
+  // Extract tool calls and execute
+  const toolCalls = response.choices[0].message.tool_calls
+} else if (response.choices[0].finish_reason === 'stop') {
+  // Extract final text response
+  return response.choices[0].message.content
+}
+```
+
+#### Step 4: Append Assistant Message
+**Action**: Add AI's tool call request to message history
+```typescript
+messages.push({
+  role: 'assistant',
+  content: null,
+  tool_calls: response.choices[0].message.tool_calls
+})
+```
+
+#### Step 5: Execute Tools
+**Input**: Tool call requests
+**Output**: Tool results appended to messages
+```typescript
+for (const toolCall of toolCalls) {
+  // Parse arguments
+  const args = JSON.parse(toolCall.function.arguments)
+  // { location: "San Francisco" }
+
+  // Execute tool
+  const result = await tools[toolCall.function.name].execute(args)
+  // { temperature: 72, conditions: "Sunny", humidity: 65 }
+
+  // Append result to messages
+  messages.push({
+    role: 'tool',
+    tool_call_id: toolCall.id,
+    content: JSON.stringify(result)
+  })
+}
+```
+
+**Message History at this point**:
+```typescript
+[
+  { role: 'system', content: 'You are a helpful assistant...' },
+  { role: 'user', content: 'What is the weather in San Francisco?' },
+  { role: 'assistant', tool_calls: [{ id: 'call_abc123', function: { name: 'getWeather', arguments: '...' } }] },
+  { role: 'tool', tool_call_id: 'call_abc123', content: '{"temperature":72,"conditions":"Sunny",...}' }
+]
+```
+
+#### Step 6: Second AI Call
+**Input**: Messages array with tool results
+**Output**: Final response (or more tool calls)
+```typescript
+const response2 = await client.chat.completions.create({
+  model: 'gpt-4o-mini',
+  messages: messages,
+  tools: toolDefinitions,
+  temperature: 0
+})
+
+// Response:
+{
+  choices: [{
+    message: {
+      role: 'assistant',
+      content: 'The weather in San Francisco is 72°F and sunny.'
+    },
+    finish_reason: 'stop'
+  }]
+}
+```
+
+#### Step 7: Loop Control
+**Logic**: Continue iteration if more tools needed
+```typescript
+while (true) {
+  const response = await callAI(messages)
+
+  if (response.choices[0].finish_reason === 'tool_calls') {
+    // Execute tools and continue loop
+    await executeToolsAndAppendResults(response.choices[0].message.tool_calls, messages)
+  } else {
+    // Return final response
+    return response.choices[0].message.content
+  }
+}
+```
+
+### Framework-Specific Implementation
+
+#### OpenAI SDK (Manual Loop)
+```typescript
+import OpenAI from 'openai'
+import { Msg } from '@agentic/core'
+import { AgenticToolClient } from '@agentic/tool-client'
+
+const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
+const tools = await AgenticToolClient.fromIdentifier('@agentic/weather')
+
+// Initialize messages
+const messages = [
+  Msg.system('You are a helpful assistant. Be as concise as possible.'),
+  Msg.user('What is the weather in San Francisco?')
+]
+
+// Manual iteration loop
+let response = await client.chat.completions.create({
+  model: 'gpt-4o-mini',
+  messages,
+  tools: tools.toOpenAITools(),
+  temperature: 0
+})
+
+while (response.choices[0].finish_reason === 'tool_calls') {
+  const message = response.choices[0].message
+
+  // Append assistant's tool call request
+  messages.push(Msg.assistant({ tool_calls: message.tool_calls }))
+
+  // Execute each tool
+  for (const toolCall of message.tool_calls) {
+    const toolName = toolCall.function.name
+    const toolArgs = JSON.parse(toolCall.function.arguments)
+
+    // Find and execute the tool
+    const tool = tools.find(t => t.spec.name === toolName)
+    const result = await tool.execute(toolArgs)
+
+    // Append tool result
+    messages.push(Msg.toolResult({
+      tool_call_id: toolCall.id,
+      content: JSON.stringify(result)
+    }))
+  }
+
+  // Call AI again with tool results
+  response = await client.chat.completions.create({
+    model: 'gpt-4o-mini',
+    messages,
+    tools: tools.toOpenAITools(),
+    temperature: 0
+  })
+}
+
+// Extract final response
+console.log(response.choices[0].message.content)
+```
+
+### Message Type Helpers
+
+The `/stdlib/core/src/message.ts` file provides helper functions for creating properly formatted messages:
+
+```typescript
+// System message
+Msg.system(content: string)
+// → { role: 'system', content: '...' }
+
+// User message
+Msg.user(content: string)
+// → { role: 'user', content: '...' }
+
+// Assistant message with text
+Msg.assistant(content: string)
+// → { role: 'assistant', content: '...' }
+
+// Assistant message with tool calls
+Msg.assistant({ tool_calls: ToolCall[] })
+// → { role: 'assistant', content: null, tool_calls: [...] }
+
+// Tool result
+Msg.toolResult({ tool_call_id: string, content: string })
+// → { role: 'tool', tool_call_id: '...', content: '...' }
+```
+
+### Key Characteristics
+
+- **Manual Control**: Developer manages entire message loop
+- **Explicit Iteration**: Each tool call iteration is visible and controllable
+- **Transparent Message History**: Full conversation history is in developer's control
+- **Custom Logic**: Can add logging, approval gates, error handling between steps
+- **Tool Call Inspection**: Can inspect and modify tool calls before execution
+- **Fine-grained Error Handling**: Handle tool execution failures at each step
+
+### Use Cases
+
+- Applications requiring human approval before tool execution
+- Complex workflows with custom logic between tool calls
+- Debugging and logging tool interactions
+- Applications with custom rate limiting or cost control
+- Scenarios requiring tool call modification or filtering
+- Systems with custom error recovery logic
+
+### Comparison: Automatic vs Manual
+
+| Aspect | Automatic (Pipeline #1) | Manual (Pipeline #2) |
+|--------|-------------------------|---------------------|
+| **Code Complexity** | Low (single function call) | High (manual loop) |
+| **Control** | Framework-managed | Full developer control |
+| **Message History** | Implicit | Explicit |
+| **Tool Execution** | Automatic | Manual |
+| **Error Handling** | Framework default | Custom per-step |
+| **Logging** | Limited | Full visibility |
+| **Approval Gates** | Not possible | Easy to implement |
+| **Use Case** | Simple automation | Complex workflows |
+
+---
+
